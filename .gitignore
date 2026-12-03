@@ -1,0 +1,13 @@
+# data, generated audio and caches are recreated by the scripts in src/scripts
+dataset/
+outputs/runs/
+outputs/reference/
+outputs/logs/
+outputs/metrics/*.npz
+# unmodified clone of facebookresearch/audiocraft, fetched by src/scripts/setup_env.sh
+src/musicgen/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+# the proposal lists student IDs, kept out of the public repository
+docs/Project_Proposal.pdf
