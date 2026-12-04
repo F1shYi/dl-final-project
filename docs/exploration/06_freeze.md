@@ -1,5 +1,9 @@
 # 06 — Freeze before the full-scale run
 
+> **Note added later.** The claims frozen here were stated on the frame-exact adherence and with the "zero null"
+> unconditional branch. They hold as measured; what they mean changed with `07_metric_audit.md`. The held-out check of
+> the local scale on the released model is in `09_local_scale.md` and `../final_method.md`.
+
 Written on 2026-11-30 after the exploration on 50 POP909 songs (and 50 Song Describer excerpts), **before** any
 clip of the held-out sets was generated. Everything below is fixed; the held-out sets are generated once, one seed.
 

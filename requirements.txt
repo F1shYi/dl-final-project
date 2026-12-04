@@ -39,6 +39,8 @@ mir_eval==0.8.2
 resampy==0.4.3
 torchcrepe==0.0.24
 audiobox_aesthetics==0.0.4
+easydict==1.15          # imported by MuQ, the backbone of the SongEval scorer (its source is fetched by setup_env.sh)
+nnAudio==0.3.4          # idem
 scikit-learn==1.9.1
 pandas==3.0.6
 pyarrow==19.0.1

@@ -1,9 +1,10 @@
 """Metrics of every finished run of a benchmark, computed from the cached features.
 
-    python -I -m eval.metrics pop909_explore [--boot 1000] [--seeds 0]
+    python -I -m eval.metrics pop909_explore [--boot 1000] [--seeds 0] [--name pop909_explore]
 
-Writes outputs/metrics/<benchmark>.csv (one row per run = method + hyper-parameters, pooled over its seeds) and
-outputs/metrics/<benchmark>_boot.npz (bootstrap replicates of the main metrics, paired across runs).
+Writes outputs/metrics/<name>.csv (one row per run = method + hyper-parameters, pooled over its seeds) and
+outputs/metrics/<name>_boot.npz (bootstrap replicates of the main metrics, paired across runs); the name is the
+benchmark unless given.
 
 Melody adherence (higher is better)
     adh_stem     share of melody frames whose pitch class, read from the generated audio by MusicGen's own
@@ -11,6 +12,13 @@ Melody adherence (higher is better)
     adh_f0       share of melody frames (10 ms) where the predominant f0 of the stems has the target pitch class;
                  adh_f0_post = within 250 ms after a pitch-class change, adh_f0_sus = the remaining frames
     adh_mix      the official MusicGen chroma-cosine metric: argmax chroma of the full mix vs the reference
+    adh_stem_c, adh_mix_c
+                 the same two with a constant offset removed: each clip is read at its best whole-frame lag
+                 (-2 .. +1 frames of 128 ms). Guided MusicGen plays the melody one conditioning frame early, which
+                 the frame-exact numbers count as errors. offset_frames: the mean best lag (negative = early),
+                 offset_early: share of clips whose best lag is negative
+    adh_stem_in  as adh_stem on melody frames at least two frames away from any change of the target pitch class:
+                 the pitch alone, whatever the timing
 Timing of the melody (guidance tends to make notes arrive early)
     adh_tol      as adh_stem, but a frame also counts if it matches the target one chroma frame (128 ms) earlier or later
     lag_ms       time shift of the generated melody against the target that maximises the f0 accuracy
@@ -18,9 +26,12 @@ Timing of the melody (guidance tends to make notes arrive early)
 Audio quality (lower is better for distances, higher for scores)
     fad_vgg      Frechet audio distance on VGGish embeddings (audioldm_eval settings) to real music  [primary]
     fad_clap     Frechet distance on LAION-CLAP embeddings;  kd_clap: kernel distance (x1000) on the same
-    pq, ce       audiobox-aesthetics production quality / content enjoyment;  clap_text: CLAP text-audio cosine
+    pq, ce, cu   audiobox-aesthetics production quality / content enjoyment / usefulness;  clap_text: CLAP
+                 text-audio cosine;  se: SongEval, mean of its five aesthetic scores (se_mus: musicality)
 Guidance actually applied
     lam          mean guidance scale over all sampled tokens (lam_k0..3 per codebook); s_k0..3: mean KL evidence
+    tail         share of sampled tokens that both models gave less than 1e-4;  ent: entropy of the sampled
+                 distribution;  d_tok: mean evidence of the sampled tokens
 """
 import os
 
@@ -37,8 +48,11 @@ from eval import stats  # noqa: E402
 from eval.features import REFERENCE  # noqa: E402
 from eval.runner import RUNS, load_manifest  # noqa: E402
 
-BOOT_METRICS = ("adh_stem", "adh_tol", "adh_f0", "adh_mix", "fad_vgg", "fad_clap", "pq", "ce", "clap_text")
+BOOT_METRICS = ("adh_stem", "adh_stem_c", "adh_stem_in", "adh_mix", "adh_mix_c", "adh_tol", "adh_f0", "pq", "ce", "cu",
+                "se", "se_mus", "clap_text")
 LAGS = np.arange(-30, 31)  # shifts of the f0 track against the target, in 10 ms frames
+FRAME_LAGS = np.array([0, -1, 1, -2])  # whole chroma frames (128 ms) tried per clip; ties go to the first
+EDGE = 2  # frames left out at both ends, so that every lag is scored on the same target frames
 _shared = {}
 
 
@@ -78,6 +92,25 @@ def lag_curves(pc, target):
     return curves
 
 
+def lagged_accuracy(x, target, mask, lags=FRAME_LAGS):
+    """[N, len(lags)]: per clip, the share of masked target frames t with x[t + lag] == target[t]. A melody that is
+    generated one frame early scores best at lag = -1."""
+    t = np.arange(EDGE, target.shape[1] - EDGE)
+    count = np.maximum(mask[:, t].sum(1), 1)[:, None]
+    return np.stack([((x[:, t + lag] == target[:, t]) & mask[:, t]).sum(1) for lag in lags], 1) / count
+
+
+def interior(target, voiced, distance=2):
+    """Mask of the voiced frames at least `distance` frames away from any change of the target pitch class."""
+    change = np.zeros_like(voiced)
+    change[:, 1:] = target[:, 1:] != target[:, :-1]  # frame f differs from frame f - 1
+    near = np.zeros_like(voiced)
+    for shift in range(-distance, distance):  # a change at f - distance + 1 .. f + distance
+        near |= np.roll(change, shift, axis=1)
+    near[:, :distance] = near[:, -distance:] = True
+    return voiced & ~near
+
+
 def _ratio(hit, mask):
     """Per-clip accuracy over masked frames (nan when a clip has no such frame)."""
     with np.errstate(invalid="ignore"):
@@ -103,6 +136,11 @@ def run_metrics(task):
         values = {"adh_stem": _ratio(stem == chroma_target, voiced), "adh_mix": (mix == mix_target).mean(-1)}
         padded = np.pad(chroma_target, ((0, 0), (1, 1)), mode="edge")  # target one frame earlier / later
         values["adh_tol"] = _ratio((stem == chroma_target) | (stem == padded[:, :-2]) | (stem == padded[:, 2:]), voiced)
+        by_lag = lagged_accuracy(stem, chroma_target, voiced)
+        values.update(adh_stem_c=by_lag.max(1), offset_frames=FRAME_LAGS[by_lag.argmax(1)].astype(float),
+                      offset_early=(FRAME_LAGS[by_lag.argmax(1)] < 0).astype(float),
+                      adh_mix_c=lagged_accuracy(mix, mix_target, np.ones_like(voiced)).max(1),
+                      adh_stem_in=_ratio(stem == chroma_target, interior(chroma_target, voiced)))
         hit = (stem == chroma_target) & voiced
         values["pc_hits"] = np.stack([(hit & (chroma_target == pc)).sum(-1) for pc in range(12)], -1)
         values["pc_count"] = np.stack([(voiced & (chroma_target == pc)).sum(-1) for pc in range(12)], -1)
@@ -116,6 +154,10 @@ def run_metrics(task):
         z = load(d, "aesthetics")
         scores = z["scores"][align(z)]
         values.update(ce=scores[:, 0], cu=scores[:, 1], pc_=scores[:, 2], pq=scores[:, 3])
+        if (d / "feat" / "songeval.npz").exists():
+            z = load(d, "songeval")
+            scores = z["scores"][align(z)]
+            values.update(se=scores.mean(1), se_mus=scores[:, 1], se_coh=scores[:, 0])
         z = load(d, "clap")
         a = align(z)
         values["clap_text"] = z["text_score"][a]
@@ -129,6 +171,9 @@ def run_metrics(task):
             for key in z.files:
                 if key.startswith("trace_"):
                     traces.setdefault(key[6:], []).append(z[key].mean(axis=(0, 2)) * len(z["clips"]))  # per codebook
+            if "trace_lpc_tok" in z.files:  # sampled tokens that both models found nearly impossible
+                tail = np.maximum(z["trace_lpc_tok"], z["trace_lpu_tok"]) < np.log(1e-4)
+                traces.setdefault("tail", []).append(tail.mean(axis=(0, 2)) * len(z["clips"]))
     n_seeds, n = len(seed_dirs), len(rows)
     song = {k: np.nanmean(np.stack(v), 0) for k, v in per_clip.items() if not k.startswith("pc_h") and k != "pc_count"}
     curves = song.pop("lag_curve", None)  # [N, len(LAGS)]
@@ -164,7 +209,6 @@ def run_metrics(task):
             boot_curves = weights @ curves / weights.sum(1, keepdims=True)  # [n_boot, len(LAGS)]
             boot["lag_ms"], boot["adh_f0_lag"] = 10.0 * LAGS[boot_curves.argmax(1)], boot_curves.max(1)
         boot["fad_vgg"] = np.array([stats.frechet(vgg_rows, refs["vggish"], w[vgg_song]) for w in weights])
-        boot["fad_clap"] = np.array([stats.frechet(clap_rows, refs["clap"], w[clap_song]) for w in weights])
         for k, v in boot.items():
             out[f"{k}_lo"], out[f"{k}_hi"] = stats.interval(v)
     return out, boot
@@ -182,7 +226,7 @@ def collect(benchmark, seeds=None):
     return runs
 
 
-def aggregate(benchmark, n_boot=1000, seeds=None, processes=48, only=None):
+def aggregate(benchmark, n_boot=1000, seeds=None, processes=48, only=None, name=None):
     rows = load_manifest(benchmark)
     load = lambda f, key: np.load(REFERENCE / f"{f}.npz", allow_pickle=False)[key]
     _shared.update(rows=rows, weights=stats.bootstrap_weights(len(rows), n_boot) if n_boot else None,
@@ -195,8 +239,8 @@ def aggregate(benchmark, n_boot=1000, seeds=None, processes=48, only=None):
         return table
     out = OUTPUTS / "metrics"
     out.mkdir(parents=True, exist_ok=True)
-    table.to_csv(out / f"{benchmark}.csv", index=False)
-    np.savez(out / f"{benchmark}_boot.npz",
+    table.to_csv(out / f"{name or benchmark}.csv", index=False)
+    np.savez(out / f"{name or benchmark}_boot.npz",
              **{f"{metrics['run']}|{k}": v for metrics, boot in results for k, v in boot.items()})
     return table
 
@@ -207,11 +251,12 @@ def main():
     parser.add_argument("--boot", type=int, default=1000, help="bootstrap replicates over songs (0 = none)")
     parser.add_argument("--seeds", help="comma-separated seeds to pool (default: all finished seeds of each run)")
     parser.add_argument("--only", help="quick look: only runs whose name contains this text, no bootstrap, no files")
+    parser.add_argument("--name", help="name of the output files (default: the benchmark)")
     args = parser.parse_args()
     table = aggregate(args.benchmark, 0 if args.only else args.boot, args.seeds.split(",") if args.seeds else None,
-                      only=args.only)
-    columns = [c for c in ("run", "adh_stem", "adh_tol", "adh_f0", "lag_ms", "adh_f0_lag", "adh_mix", "fad_vgg", "fad_clap",
-                           "kd_clap", "pq", "ce", "clap_text", "lam", "s") if c in table]
+                      only=args.only, name=args.name)
+    columns = [c for c in ("run", "adh_stem", "adh_stem_c", "adh_stem_in", "adh_mix", "adh_mix_c", "offset_early", "lag_ms",
+                           "adh_f0_lag", "clap_text", "pq", "ce", "se", "fad_vgg", "lam", "tail", "ent") if c in table]
     with pd.option_context("display.width", 250, "display.max_rows", 500, "display.float_format", "{:.4f}".format):
         print(table[columns].to_string(index=False))
 

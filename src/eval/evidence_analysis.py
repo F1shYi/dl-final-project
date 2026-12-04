@@ -2,6 +2,7 @@
 
     python -I -m eval.evidence_analysis teacher [--clips 256]     teacher-forced on real music (Song Describer)
     python -I -m eval.evidence_analysis onsets <run> [<run> ...]  does s_t lock to melody change points? (run traces)
+    python -I -m eval.evidence_analysis alignment                 which melody / audio time alignment does the model expect?
 
 `teacher` feeds the EnCodec tokens of real excerpts, with their own caption and chromagram, through the
 language model under several condition branches and reports, per codebook:
@@ -241,15 +242,71 @@ def onsets(run, skip=50, post=6, far=13, half=25, n_null=500):
     return result
 
 
+@torch.no_grad()
+def alignment(n_clips=128, shifts_ms=(-192, -128, -64, 0, 64, 128, 192, 256, 320), lam=3.0):
+    """Which time alignment between melody and audio does the model expect, and which does guidance favour?
+
+    Real excerpts are fed teacher-forced as tokens while their melody is taken from the same recording `shift`
+    earlier, so that the audio runs `shift` ahead of the melody it is conditioned on. Reported per shift: the
+    NLL of the real tokens under the conditional model p_c and under the guided distribution
+    p~ = p_u (p_c / p_u)^lam. The minimum of the first curve is the alignment the model was trained with; if the
+    second has its minimum at a larger shift, guidance prefers audio that is early."""
+    from common.seeding import seed_all
+    from infer_base import MusicGenInference, load_models
+    lm, compression = load_models()
+    sampler = MusicGenInference((lm, compression), duration=10.0)
+    conditioner = lm.condition_provider.conditioners["self_wav"]
+    rows = load_manifest("sdd_final")
+    total, count = np.zeros((len(shifts_ms), 2, lm.num_codebooks)), 0
+    for batch_id in sorted({r["batch"] for r in rows}):
+        clips = [r for r in rows if r["batch"] == batch_id]
+        if len(clips) < 8 or count >= n_clips:
+            continue
+        B = len(clips)
+        wav = torch.stack([load_clip(c["source"], c["start"], c["duration"]) for c in clips]).cuda()
+        codes = compression.encode(wav[:, None])[0]  # the real music as tokens [B, K, T]
+        token = codes.unsqueeze(-1)
+        for j, shift in enumerate(shifts_ms):
+            source = torch.stack([load_clip(c["source"], c["start"] - shift / 1000, c["duration"]) for c in clips]).cuda()
+            seed_all(0)  # demucs applies a random time shift
+            with torch.autocast("cuda", dtype=torch.float16):
+                chroma = conditioner._compute_wav_embedding(source[:, None], 32000)  # one-hot [B, T_c, 12]
+            with sampler.autocast():
+                cond = sampler.build_conditions([c["text"] for c in clips], chroma=chroma.float())
+                out = lm.compute_predictions(torch.cat([codes, codes]), [], cond)
+            logp = torch.log_softmax(out.logits.float(), -1)
+            logp_c, logp_u, mask = logp[:B], logp[B:], out.mask[:B]
+            guided = torch.log_softmax(logp_u + lam * (logp_c - logp_u), -1)
+            for i, lp in enumerate((logp_c, guided)):
+                nll = (-lp.gather(-1, token).squeeze(-1)).masked_fill(~mask, float("nan"))
+                total[j, i] += np.nanmean(nll.float().cpu().numpy(), axis=(0, 2)) * B
+        count += B
+        print(f"alignment: {count} clips", flush=True)
+    nll = total / count  # [shift, (conditional, guided), codebook]
+    result = {"clips": count, "lam": lam, "shift_ms": list(shifts_ms), "nll_conditional": nll[:, 0].round(5).tolist(),
+              "nll_guided": nll[:, 1].round(5).tolist()}
+    ANALYSIS.mkdir(parents=True, exist_ok=True)
+    json.dump(result, open(ANALYSIS / "alignment.json", "w"), indent=1)
+    print(f"\nNLL of real tokens (nats/token) when the audio runs `shift` ahead of its melody; {count} excerpts, lambda = {lam:g}")
+    print("shift (ms)   conditional: codebook 0, mean      guided: codebook 0, mean")
+    for j, shift in enumerate(shifts_ms):
+        print(f"{shift:+9d}    {nll[j, 0, 0]:.4f}  {nll[j, 0].mean():.4f}                {nll[j, 1, 0]:.4f}  {nll[j, 1].mean():.4f}")
+    for i, name in enumerate(("conditional", "guided")):
+        print(f"best shift, {name}: {shifts_ms[int(nll[:, i].mean(1).argmin())]:+d} ms")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["teacher", "onsets"])
+    parser.add_argument("command", choices=["teacher", "onsets", "alignment"])
     parser.add_argument("runs", nargs="*")
     parser.add_argument("--clips", type=int, default=256)
     args = parser.parse_args()
     if args.command == "teacher":
         gpu.limit_memory()
         teacher(args.clips)
+    if args.command == "alignment":
+        gpu.limit_memory()
+        alignment(min(args.clips, 128))
     for run in args.runs:
         onsets(run)
 

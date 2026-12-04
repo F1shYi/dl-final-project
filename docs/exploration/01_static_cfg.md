@@ -1,5 +1,9 @@
 # 01 — Static CFG: what a constant scale does to a time-aligned melody
 
+> **Note added later.** The adherence on this page is frame-exact only. `07_metric_audit.md` shows that guided MusicGen
+> plays the melody one conditioning frame early; with that constant offset removed, guidance *raises* adherence.
+> The static sweep is re-read under both readings in `08_static_tradeoff.md`.
+
 **Question.** Before comparing anything with "the best static λ", what does a static λ do? The proposal
 assumes that more guidance means more melody adherence at some cost in audio quality.
 

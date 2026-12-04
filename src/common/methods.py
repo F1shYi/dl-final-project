@@ -13,15 +13,29 @@ METHODS = {  # guidance rules: each overrides `MusicGenInference.guide`
     "vanilla": "infer_base.MusicGenInference",  # MusicGen as released (Eq. 1 on fp16 logits)
     "static": "infer_static_cfg.StaticCFG",  # Eq. 1 with a constant scale: the baseline of every comparison
     "adaptive": "infer_adaptive_cfg.AdaptiveCFG",  # the proposal: the scale grows with the evidence of the step
-    "capped": "infer_capped_cfg.CappedCFG",  # the proposal's rule reversed: the scale shrinks with the evidence
-    "clipped": "infer_clipped_cfg.ClippedCFG",  # clipped CFG: the evidence of every token is bounded
-    "dual": "exploration.infer_dual_cfg.DualCFG",  # diagnostics of docs/exploration
+    "capped": "exploration.infer_capped_cfg.CappedCFG",  # the proposal's rule reversed: the scale shrinks with the evidence
+    "clipped": "exploration.infer_clipped_cfg.ClippedCFG",  # clipped CFG: the evidence of every token is bounded
+    "hold": "infer_hold_cfg.HoldCFG",  # promotion hold: no promotion while the melody is about to change
+    "dual_hold": "infer_dual_hold_cfg.DualHoldCFG",  # ... on the melody term, with separate text and melody scales
+    "dual": "infer_dual_cfg.DualCFG",  # separate constant scales for text and melody (three branches)
     "gated": "exploration.infer_gated_cfg.GatedCFG",
     "scheduled": "exploration.infer_scheduled_cfg.ScheduledCFG",
+    "local": "exploration.infer_local_cfg.LocalCFG",  # a scale per position from a local signal, up or down
+    "split": "exploration.infer_split_cfg.SplitCFG",  # separate scales for promoted and suppressed candidates
+    "plausible": "exploration.infer_plausible_cfg.PlausibleCFG",  # guidance only on plausible candidates
+    "duallocal": "exploration.infer_dual_local_cfg.DualLocalCFG",  # separate scales, one of them local
+    "dualscheduled": "exploration.infer_dual_scheduled_cfg.DualScheduledCFG",  # separate scales, melody scale scheduled
+    "dualclipped": "exploration.infer_dual_clipped_cfg.DualClippedCFG",  # separate scales, melody evidence bounded
+    "splitscheduled": "exploration.infer_split_scheduled_cfg.SplitScheduledCFG",  # promotion scale scheduled
+    "splitlocal": "exploration.infer_split_local_cfg.SplitLocalCFG",  # promotion scale follows the step evidence
+    "dualhold": "exploration.infer_dual_hold_cfg.DualHoldCFG",  # separate scales, melody promotion scheduled
+    "holdclipped": "exploration.infer_hold_clipped_cfg.HoldClippedCFG",  # promotion hold + bounded promotion
+    "dualholdclipped": "exploration.infer_dual_hold_clipped_cfg.DualHoldClippedCFG",  # ... with separate scales
+    "dualsplitlocal": "exploration.infer_dual_split_local_cfg.DualSplitLocalCFG",  # ... following its evidence
 }
 MIXINS = {  # "+name": a change of the conditions that combines with any guidance rule
-    "zn": "infer_zero_null_cfg.ZeroNull",  # the unconditional branch gets the melody input it was trained with
-    "delay": "infer_melody_delay.MelodyDelay",  # the melody is given one chroma frame late
+    "zn": "exploration.infer_zero_null_cfg.ZeroNull",  # the unconditional branch gets the melody input it was trained with
+    "delay": "exploration.infer_melody_delay.MelodyDelay",  # the melody is given one chroma frame late
 }
 
 

@@ -1,13 +1,14 @@
-"""Diagnostic: separate guidance scales for the text and for the melody (three CFG branches).
+"""Separate guidance scales for the text and for the melody (three CFG branches).
 
-Vanilla CFG drops text and melody together, so one scale amplifies both kinds of evidence. Here the evidence
-is split with a third, text-only branch:
+Eq. (1) drops text and melody together, so one scale multiplies both kinds of evidence. A third, text-only
+branch splits them:
 
-    log p~ = log p_0 + lam_text * (log p_t - log p_0) + lam_melody * (log p_tm - log p_t)
+    log p~ = log p_0 + lam_text * d_text + lam_melody * d_melody
+    d_text = log p_t - log p_0,        d_melody = log p_tm - log p_t
 
 p_tm: text + melody,  p_t: text only,  p_0: unconditional.  lam_text = lam_melody = lambda recovers Eq. (1).
-The text-only branch takes the melody rows of the unconditional branch, so combine it with the zero null
-(method "dual+zn"), where a dropped melody is the zero prefix the model was trained with.
+The text-only branch takes the melody input of the unconditional branch, which is what MusicGen feeds when no
+melody is given.
 """
 import torch
 

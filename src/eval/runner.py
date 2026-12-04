@@ -166,7 +166,7 @@ def worker(jobs_file):
     print(f"GPU memory cap: {cap:.1f} GB", flush=True)
     if cap < MIN_WORKER_GB:
         sys.exit(f"this card has too little free memory for a worker ({cap:.1f} GB < {MIN_WORKER_GB} GB)")
-    torch.set_num_threads(16)  # several workers share the machine
+    torch.set_num_threads(8)  # several workers share the machine
     models, extractors = {}, features.Extractors()
     for job in json.load(open(jobs_file)):
         path = run_dir(job)
@@ -194,7 +194,9 @@ def launch(jobs, max_gpus=8):
     print(f"{len(jobs)} runs requested, {len(pending)} to do", flush=True)
     if not pending:
         return
+    per_gpu = int(os.environ.get("ACFG_WORKERS_PER_GPU", "1"))  # several workers may share a card
     gpus = gpu.pick_gpus(min(max_gpus, len(pending)))
+    slots = [(index, k) for k in range(per_gpu) for index in gpus][:len(pending)]
     logs = OUTPUTS / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     stamp = f"{time.strftime('%m%d-%H%M%S')}-{os.getpid()}"
@@ -206,9 +208,9 @@ def launch(jobs, max_gpus=8):
         sys.exit("no GPU has enough free memory right now; nothing was started")
     workers = [subprocess.Popen(command, env=dict(os.environ, CUDA_VISIBLE_DEVICES=str(index),
                                                   PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"),
-                                stdout=open(logs / f"worker-{stamp}-gpu{index}.log", "w"), stderr=subprocess.STDOUT)
-               for index in gpus]
-    print(f"workers on GPUs {gpus}; logs: {logs}/worker-{stamp}-gpu*.log", flush=True)
+                                stdout=open(logs / f"worker-{stamp}-gpu{index}-{k}.log", "w"), stderr=subprocess.STDOUT)
+               for index, k in slots]
+    print(f"{len(slots)} workers on GPUs {gpus}; logs: {logs}/worker-{stamp}-gpu*.log", flush=True)
     for process in workers:
         process.wait()
     failed = [str(run_dir(job).relative_to(RUNS)) for job in pending

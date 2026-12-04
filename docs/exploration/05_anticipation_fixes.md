@@ -1,5 +1,9 @@
 # 05 — Holding guidance back where the evidence is high: clipped CFG, capped CFG, melody-aware schedule, delay
 
+> **Note added later.** The gains on this page are frame-exact. The gain of the melody delay, and most of the gain of
+> the reversed rule, are the constant offset described in `07_metric_audit.md`; the study of the local scale on the
+> released model, under both readings, is `09_local_scale.md`.
+
 **Hypothesis.** Static guidance over-shoots on high-evidence tokens: a token that is improbable under the
 conditional model but far more improbable under the unconditional one (starting the next note a little
 early) gets lifted above the probable ones. If guidance is held back exactly there, the gains of guidance

@@ -8,6 +8,7 @@
     <run>/feat/vggish.npz      emb [N, 10, 128]: VGGish embeddings, backbone and settings of audioldm_eval's FAD
     <run>/feat/clap.npz        audio [N, 512], text_score [N]: LAION-CLAP (music+speech) embedding, cosine to the prompt
     <run>/feat/aesthetics.npz  scores [N, 4]: audiobox-aesthetics CE, CU, PC, PQ
+    <run>/feat/songeval.npz    scores [N, 5]: SongEval coherence, musicality, memorability, clarity, naturalness
 
     python -I -m eval.features --reference              # features of the real-music reference segments
     python -I -m eval.features <run dir> [<run dir> ...]  # (re)compute features of finished runs
@@ -30,6 +31,9 @@ from common.paths import MANIFESTS, OUTPUTS, ROOT
 SR = 32000  # MusicGen's sample rate; reference audio is brought to it first, so both sides are processed alike
 REFERENCE = OUTPUTS / "reference" / "sdd"
 AESTHETIC_AXES = ("CE", "CU", "PC", "PQ")
+FEATURES = ("chroma", "f0", "vggish", "clap", "aesthetics", "songeval")
+SONGEVAL_AXES = ("coherence", "musicality", "memorability", "clarity", "naturalness")
+THIRD_PARTY = pathlib.Path(os.environ.get("ACFG_HOME", "/opt/dlami/nvme/lynn")) / "third_party"  # SongEval, MuQ
 
 
 class Extractors:
@@ -141,6 +145,35 @@ class Extractors:
             rows += predictor.forward([{"path": w[None], "sample_rate": 16000} for w in wav16[i:i + 16]])
         return np.array([[row[axis] for axis in AESTHETIC_AXES] for row in rows], dtype=np.float32)
 
+    @torch.no_grad()
+    def songeval(self, wav):
+        """wav [N, T] at 32 kHz -> SongEval aesthetics [N, 5] in the order of SONGEVAL_AXES (scores in 1..5).
+
+        The toolkit of github.com/ASLP-lab/SongEval: MuQ features (layer 6) -> its trained scorer. It was trained
+        on full-length songs; here it scores 10 s clips, so only differences between runs are meaningful."""
+        def load():
+            import importlib.util
+            import sys
+            import types
+            from safetensors.torch import load_file
+            shim = types.ModuleType("transformers.deepspeed")  # removed from transformers; MuQ only asks this
+            shim.is_deepspeed_zero3_enabled = lambda: False
+            sys.modules.setdefault("transformers.deepspeed", shim)
+            sys.path.append(str(THIRD_PARTY / "muq_src" / "muq-0.1.0" / "src" / "muq"))
+            from muq import MuQ
+            spec = importlib.util.spec_from_file_location("songeval_model", THIRD_PARTY / "SongEval" / "model.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            scorer = module.Generator(in_features=1024, ffd_hidden_size=4096, num_classes=5, attn_layer_num=4)
+            scorer.load_state_dict(load_file(str(THIRD_PARTY / "SongEval" / "ckpt" / "model.safetensors")), strict=False)
+            muq = MuQ.from_pretrained("OpenMuQ/MuQ-large-msd-iter")
+            return muq.to(self.device).eval(), scorer.to(self.device).eval()
+        muq, scorer = self._get("songeval", load)
+        wav24 = julius.resample_frac(wav.to(self.device), SR, 24000)
+        out = [scorer(muq(wav24[i:i + 16], output_hidden_states=True)["hidden_states"][6]).float().cpu()
+               for i in range(0, len(wav24), 16)]
+        return torch.cat(out).numpy()
+
 
 def _save(path, **arrays):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -159,7 +192,7 @@ def load_clip(source, start, duration):
 def extract_run(run_dir, rows, ex):
     """Compute the missing feature files of a finished run; `rows` are its manifest lines."""
     feat = pathlib.Path(run_dir) / "feat"
-    todo = [name for name in ("chroma", "f0", "vggish", "clap", "aesthetics") if not (feat / f"{name}.npz").exists()]
+    todo = [name for name in FEATURES if not (feat / f"{name}.npz").exists()]
     if not todo:
         return
     clips = [row["clip"] for row in rows]
@@ -186,6 +219,8 @@ def extract_run(run_dir, rows, ex):
             _save(feat / "clap.npz", clips=clips, audio=audio, text_score=(audio * text).sum(-1))
         if "aesthetics" in todo:
             _save(feat / "aesthetics.npz", clips=clips, scores=ex.aesthetics(loud))
+    if "songeval" in todo:
+        _save(feat / "songeval.npz", clips=clips, scores=ex.songeval(wav))
 
 
 def extract_reference(ex, chunk=256):
@@ -219,7 +254,7 @@ def main():
         extract_reference(ex)
     for run in args.runs:
         config = json.load(open(pathlib.Path(run) / "config.json"))
-        rows = [json.loads(line) for line in open(MANIFESTS / f"{config['benchmark']}.jsonl")]
+        rows = [json.loads(line) for line in open(MANIFESTS / f"{config['benchmark'].split('@')[0]}.jsonl")]
         extract_run(run, rows, ex)
         print("features:", run, flush=True)
 

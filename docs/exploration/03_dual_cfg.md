@@ -4,7 +4,7 @@
 Perhaps the loss of adherence under guidance (`01_static_cfg.md`) comes from the text part, and a
 separate melody scale would restore "more guidance → more adherence".
 
-**Method.** A third, text-only branch splits the evidence (`src/exploration/infer_dual_cfg.py`):
+**Method.** A third, text-only branch splits the evidence (`src/infer_dual_cfg.py`):
 
 ```
 log p~ = log p_0 + λ_text · (log p_t − log p_0) + λ_melody · (log p_tm − log p_t)

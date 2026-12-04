@@ -1,10 +1,10 @@
 """Generate one clip from the command line with any sampling method (names: common/methods.py).
 
     python -I -m generate --text "warm lo-fi piano" --set duration=10 --out base.flac          # MusicGen as released
-    python -I -m generate --method clipped+zn+delay --text "pop ballad with piano" --melody tune.wav \
-                          --set duration=10 --out clipped.flac                                 # all three components
-    python -I -m generate --method adaptive --text "pop ballad" --melody tune.wav \
-                          --set duration=10 lambda_max=3 tau=0.05 --out adaptive.flac          # the proposal
+    python -I -m generate --method hold --text "pop ballad with piano" --melody tune.wav \
+                          --set duration=10 --out hold.flac                                    # promotion hold
+    python -I -m generate --method dual_hold --text "pop ballad" --melody tune.wav \
+                          --set duration=10 lam_text=3 lam_melody=2 --out dual_hold.flac       # ... with separate scales
 """
 import argparse
 import ast
@@ -18,7 +18,7 @@ from infer_base import load_models
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--method", default="vanilla", type=methods.argument,
-                        help="e.g. vanilla, static+zn+delay, clipped+zn+delay, adaptive")
+                        help="e.g. vanilla, static, dual, adaptive, hold, dual_hold")
     parser.add_argument("--model", default="facebook/musicgen-melody")
     parser.add_argument("--text", required=True, help="text description")
     parser.add_argument("--melody", help="audio file whose melody (chromagram) conditions the generation")

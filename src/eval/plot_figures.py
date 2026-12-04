@@ -1,226 +1,231 @@
-"""Figures of the documentation, rebuilt from outputs/metrics and outputs/analysis.
+"""Figures of the write-up, rebuilt from outputs/metrics and outputs/analysis.
 
-    python -I -m eval.plot_figures [benchmark]        # default pop909_explore; writes docs/figures/<benchmark>_*.png
+    python -I -m eval.plot_figures            # writes docs/figures/*.png
+
+Colour follows the kind of rule in every figure: a constant scale is blue (grey where it is only the reference
+curve), amplifying rules orange, rules that lower the whole scale aqua, rules that lower only the promotion
+violet, per-candidate rules yellow; controls are grey crosses. Marker shapes repeat the distinction.
 """
 import json
-import sys
+import re
 
 import numpy as np
 import pandas as pd
+from matplotlib.colors import LinearSegmentedColormap
 
 from common.paths import OUTPUTS, ROOT
-from eval.plotting import AXIS, CONTEXT, RAMP, colour, figure, label, save
+from eval.plotting import CONTEXT, INK, INK_SECONDARY, colour, figure, label, save
 
 FIGURES = ROOT / "docs" / "figures"
 ANALYSIS = OUTPUTS / "analysis"
+SCALES = ("1", "1.5", "2", "3", "6")
+FAMILY = {  # kind of rule: (colour, marker, legend)
+    "amplify": ("#f47230", "^", "scale up where the signal is high"),
+    "suppress": ("#00b894", "v", "whole scale down where the signal is high"),
+    "promotion": ("#6a4ce2", "o", "only the promotion down"),
+    "candidate": ("#f2a600", "s", "one scale per candidate token"),
+    "control": (CONTEXT, "X", "placement controls (shuffled, random)"),
+    "suppress by evidence": ("#00b894", "<", "the proposal reversed: whole scale down with the step evidence"),
+    "promotion by evidence": ("#6a4ce2", "<", "only the promotion down with the step evidence"),
+    "separate": (CONTEXT, "D", "separate constant scales (text 3, melody 2)"),
+    "separate hold": ("#6a4ce2", "D", "separate scales (text 3, melody 2) + promotion hold"),
+}
+Q75, Q90, Q95 = "0.07_0.042_0.026_0.021", "0.19_0.1_0.05_0.036", "0.32_0.17_0.078_0.051"
+ENTROPY = "hi=3.49_4.29_4.58_4.84,{},lo=1.78_2.85_3.3_3.55,signal=entropy"
+DEVELOPMENT = {  # the rules of docs/exploration/09_local_scale.md on the joint scale
+    "amplify": [f"adaptive/lambda_max=3,tau={Q75}", f"adaptive/lambda_max=3,tau={Q95}", f"adaptive/lambda_max=6,tau={Q75}",
+                "local/" + ENTROPY.format("lam_hi=3,lam_lo=1"), f"gated/cfg_coef=3,keep=high,threshold={Q90}",
+                "scheduled/schedule=window@lo=3+hi=1+pre=0.3+post=0"],
+    "suppress": [f"capped/lambda_max=3,tau={Q75}", f"capped/lambda_max=3,tau={Q90}", f"capped/lambda_max=3,tau={Q95}",
+                 "local/" + ENTROPY.format("lam_hi=1,lam_lo=3"), "scheduled/schedule=window@lo=1+hi=3+pre=0.3+post=0",
+                 "scheduled/schedule=window@lo=1+hi=3+pre=0.2+post=0", "static/cfg_coef=1_1.5_2_3"],
+    "promotion": [f"splitlocal/hi={Q75},lam_down=3,lam_hi=1,lam_lo=3,lo=0", "clipped/cfg_coef=3,clip=0"]
+                 + [f"splitscheduled/lam_down=3,schedule=window@lo={lo}+hi=3+pre={pre}+post=0"
+                    for lo, pre in (("1", "0.3"), ("0.5", "0.3"), ("0", "0.3"), ("0", "0.25"), ("0", "0.2"), ("0", "0.4"))]
+                 + [f"splitscheduled/lam_down=3,schedule=cwindow@lo=0+hi=3+pre={pre}+post=0" for pre in ("0.2", "0.3")],
+    "candidate": ["clipped/cfg_coef=4,clip=0.05", "clipped/cfg_coef=6,clip=0.1", "clipped/cfg_coef=3,clip=0.1",
+                  "split/lam_down=6,lam_up=0.75"],
+    "control": [f"scheduled/schedule=shuffle@capped@lambda_max=3+tau={Q90}", "scheduled/schedule=random@lo=1+hi=3+pre=0.3+post=0",
+                "splitscheduled/lam_down=3,schedule=random@lo=1+hi=3+pre=0.3+post=0"],
+}
+HELD_OUT = {  # the rules taken to the held-out sets
+    "amplify": [f"adaptive/lambda_max=3,tau={Q75}"],
+    "suppress by evidence": [f"capped/lambda_max=3,tau={Q90}"],
+    "suppress": ["scheduled/schedule=cwindow@lo=1+hi=3+pre=0.3+post=0", "scheduled/schedule=cwindow@lo=1+hi=3+pre=0.2+post=0"],
+    "promotion by evidence": [f"splitlocal/hi={Q75},lam_down=3,lam_hi=1,lam_lo=3,lo=0"],
+    "promotion": [f"splitscheduled/lam_down=3,schedule=cwindow@lo=0+hi=3+pre={pre}+post=0" for pre in ("0.15", "0.2", "0.25")]
+                 + ["hold/cfg_coef=3,hold=0.2,lam_hold=-1,share=0", "hold/cfg_coef=3,hold=0.2,lam_hold=0,share=0.5",
+                    "hold/cfg_coef=3,hold=0.2,lam_hold=-1,share=0.5", "hold/cfg_coef=3,hold=0.3,lam_hold=-1,share=0.5"],
+    "candidate": ["clipped/cfg_coef=6,clip=0.1"],
+    "control": ["scheduled/schedule=random@lo=1+hi=3+pre=0.3+post=0", "scheduled/schedule=random@lo=1+hi=3+pre=0.2+post=0",
+                "splitscheduled/lam_down=3,schedule=random@lo=0+hi=3+pre=0.25+post=0",
+                "splitscheduled/lam_down=3,schedule=random@lo=0+hi=3+pre=0.2+post=0"],
+}
+NAMES = {f"adaptive/lambda_max=3,tau={Q75}": ("the proposal", 7, -12),  # run: (direct label, offset in points)
+         f"capped/lambda_max=3,tau={Q90}": ("proposal reversed", 8, -4), "clipped/cfg_coef=6,clip=0.1": ("clipped CFG", 8, -3)}
+NAMES_DEVELOPMENT = dict(NAMES, **{"splitscheduled/lam_down=3,schedule=window@lo=0+hi=3+pre=0.25+post=0": ("promotion hold", 8, -3)})
+HOLD = "hold/cfg_coef=3,hold=0.2,lam_hold=0,share=0.5"  # the rule with its defaults
+LEGEND_HELD_OUT = {"amplify": "the proposal: scale up with the step evidence", "suppress": "whole scale 1 before a change of the melody",
+                   "promotion": "only the promotion held before a change of the melody",
+                   "candidate": "clipped CFG: one scale per candidate",
+                   "control": "the same windows at random times"}
 
 
 def load_table(benchmark):
     return pd.read_csv(OUTPUTS / "metrics" / f"{benchmark}.csv").set_index("run")
 
 
-def sweep(table, method, metric):
-    """(lambda values, metric values) of the static sweep `<method>/cfg_coef=<lambda>`."""
-    prefix = f"{method}/cfg_coef="
-    points = sorted((float(run[len(prefix):]), table.loc[run, metric]) for run in table.index
-                    if run.startswith(prefix) and "," not in run)
-    if points[0][0] > 1 and "static/cfg_coef=1" in table.index:  # lambda = 1 ignores the unconditional branch
-        points.insert(0, (1.0, table.loc["static/cfg_coef=1", metric]))
-    return np.array([p[0] for p in points]), np.array([p[1] for p in points])
+def static_curve(table, metric):
+    runs = [f"static/cfg_coef={lam}" for lam in SCALES if f"static/cfg_coef={lam}" in table.index]
+    return [float(run.split("=")[1]) for run in runs], table.loc[runs, metric].to_numpy(), runs
 
 
-def fig_static_sweep(benchmark, table):
-    """What a constant guidance scale does: eight metrics against lambda, for the two unconditional branches."""
-    panels = [("adh_stem", "Melody adherence (stems)"), ("adh_mix", "Chroma similarity (full mix)"),
-              ("lag_ms", "Melody timing (ms, negative = early)"), ("adh_f0_lag", "Note accuracy, timing removed"),
-              ("fad_vgg", "Fréchet audio distance (lower = better)"), ("pq", "Production quality score"),
-              ("clap_text", "Text match (CLAP score)"), ("adh_tol", "Melody adherence, ±128 ms tolerance")]
-    fig, axes = figure(ncols=4, nrows=2, width=3.7, height=3.0)
+def fig_static_tradeoff(benchmark="pop909_final"):
+    """What one constant scale buys and costs: six measures against lambda."""
+    table = load_table(benchmark)
+    panels = [(None, "Melody adherence"), ("adh_f0_lag", "Note accuracy"), ("clap_text", "Text match (CLAP)"),
+              ("pq", "Production quality (AudioBox)"), ("se", "Song aesthetics (SongEval)"),
+              ("fad_vgg", "Fréchet audio distance (lower = better)")]
+    fig, axes = figure(ncols=3, nrows=2, width=3.9, height=3.0)
     for ax, (metric, title) in zip(axes.flat, panels):
-        for method, role, marker, name in (("static", "static", "o", "static CFG as released"),
-                                           ("static+zn", "static_zn", "s", "static CFG, zero null")):
-            lam, values = sweep(table, method, metric)
-            ax.plot(lam, values, marker=marker, color=colour(role), label=name)
+        if metric is None:  # three readings of the adherence: same entity, told apart by line style and label
+            for m, style, text, dy in (("adh_stem", "-", "frame-exact", 7), ("adh_stem_c", "--", "offset removed", -15),
+                                       ("adh_stem_in", ":", "pitch only", -15)):
+                lam, values, _ = static_curve(table, m)
+                ax.plot(lam, values, marker="o", linestyle=style, color=colour("static") if m != "adh_stem_in" else CONTEXT)
+                label(ax, lam[-1], values[-1], text, dx=-4, dy=dy, ha="right")
+        else:
+            lam, values, _ = static_curve(table, metric)
+            ax.plot(lam, values, marker="o", color=colour("static"))
         ax.set_title(title)
-        ax.set_xticks([tick for tick in (1, 2, 3, 4, 6, 8, 10) if tick <= ax.get_xlim()[1]])
+        ax.set_xticks([1, 2, 3, 6])
         ax.set_xlabel("guidance scale λ")
-    handles, names = axes.flat[0].get_legend_handles_labels()
-    fig.legend(handles, names, loc="upper center", ncol=2, bbox_to_anchor=(0.5, 1.04))
     fig.tight_layout()
-    save(fig, FIGURES / f"{benchmark}_static_sweep.png")
+    save(fig, FIGURES / "static_tradeoff.png")
 
 
-def fig_anticipation(benchmark, scales=("1", "1.5", "3", "6")):
-    """The generated melody changes note earlier the stronger the guidance (f0 tracks around target changes)."""
-    fig, ax = figure(width=6.6, height=4.0)
-    for scale, shade in zip(scales, RAMP):
-        r = json.load(open(ANALYSIS / f"timing_{benchmark}_static_cfg_coef{scale}_seed0.json"))
-        ax.plot(r["ms"], r["new"], color=shade, marker="", label="no guidance (λ = 1)" if scale == "1" else f"λ = {scale}")
-    ax.axvline(0, color=AXIS, linewidth=1)
-    label(ax, 0, 0.03, "target note change", dx=6, dy=0)
-    ax.set_xlabel("time relative to the change in the target melody (ms)")
-    ax.set_ylabel("share of frames already on the new note")
-    ax.set_title("Guidance makes the next note arrive early")
-    ax.set_xlim(-400, 400)
-    ax.set_ylim(0, 1)
-    ax.legend(loc="upper left", title="static CFG")
-    save(fig, FIGURES / f"{benchmark}_anticipation.png")
-
-
-def fig_evidence(benchmark):
-    """Where the evidence s_t = KL(p_c || p_u) sits: position in the clip, and around melody changes."""
-    teacher = json.load(open(ANALYSIS / "teacher_forced.json"))
-    fig, (left, right) = figure(ncols=2, width=5.0, height=3.6)
-    seconds = np.arange(10) + 0.5
-    left.plot(seconds, teacher["s_k0_by_second"], marker="o", color=colour("static"))
-    left.set_title("Evidence fades along the clip")
-    left.set_xlabel("position in the clip (s)")
-    left.set_ylabel("mean evidence of codebook 0 (nats)")
-    left.set_ylim(0, None)
-    ms = 20 * (np.arange(51) - 25)
-    for scale, shade in (("1", RAMP[0]), ("3", RAMP[2])):
-        r = json.load(open(ANALYSIS / f"onsets_{benchmark}_static_cfg_coef{scale}_seed0.json"))
-        right.plot(ms, r["k0"]["event_triggered_average"], marker="", color=shade,
-                   label="no guidance (λ = 1)" if scale == "1" else f"λ = {scale}")
-    right.axvline(0, color=AXIS, linewidth=1)
-    right.set_title("Evidence around a change of the target note")
-    right.set_xlabel("time relative to the target change (ms)")
-    right.set_ylabel("mean evidence of codebook 0 (nats)")
-    right.set_ylim(0, None)
-    right.legend(loc="upper right", title="generated with")
+def fig_separate_scales(benchmark="pop909_explore"):
+    """Separate text and melody scales: three measures over the grid; the outlined cells are the joint scale."""
+    table = load_table(benchmark)
+    grid = table[table.index.str.match(r"^dual/lam_melody=[0-9.]+,lam_text=[0-9.]+$")].copy()
+    grid["melody"] = grid.index.str.extract(r"lam_melody=([0-9.]+)")[0].astype(float).to_numpy()
+    grid["text"] = grid.index.str.extract(r"lam_text=([0-9.]+)")[0].astype(float).to_numpy()
+    blues = LinearSegmentedColormap.from_list("blues", ["#f3f8fe", "#84b9f3", "#1b64be"])
+    panels = [("clap_text", "Text match", "{:.2f}"), ("adh_mix_c", "Full-mix melody similarity (offset removed)", "{:.2f}"),
+              ("fad_vgg", "Fréchet audio distance (lower = better)", "{:.1f}")]
+    fig, axes = figure(ncols=3, width=4.3, height=3.3)
+    for ax, (metric, title, fmt) in zip(axes, panels):
+        values = grid.pivot(index="text", columns="melody", values=metric)
+        ax.imshow(values.to_numpy(), cmap=blues, aspect="auto", origin="lower")
+        for i, text_scale in enumerate(values.index):
+            for j, melody_scale in enumerate(values.columns):
+                v = values.iloc[i, j]
+                dark = v > values.to_numpy().min() + 0.6 * np.ptp(values.to_numpy())
+                ax.text(j, i, fmt.format(v), ha="center", va="center", fontsize=9, color="white" if dark else INK)
+                if text_scale == melody_scale:  # equal scales: Eq. (1)
+                    ax.add_patch(__import__("matplotlib").patches.Rectangle((j - 0.5, i - 0.5), 1, 1, fill=False,
+                                                                           edgecolor=INK, linewidth=1.5))
+        ax.set_xticks(range(len(values.columns)), [f"{v:g}" for v in values.columns])
+        ax.set_yticks(range(len(values.index)), [f"{v:g}" for v in values.index])
+        ax.set_xlabel("melody scale")
+        ax.set_ylabel("text scale")
+        ax.set_title(title)
+        ax.grid(False)
     fig.tight_layout()
-    save(fig, FIGURES / f"{benchmark}_evidence.png")
+    save(fig, FIGURES / "separate_scales.png")
 
 
-def fig_pareto(benchmark, table, groups, name, quality="fad_vgg", adherence="adh_stem", title=None, note=None):
-    """Adherence against audio quality. `groups`: list of (legend label, colour role, marker, [runs], connect?)."""
-    fig, ax = figure(width=6.8, height=4.6)
-    for text, role, marker, runs, connect in groups:
+def fig_alignment():
+    """Likelihood of real music against a shift of its melody: the trained alignment, and what guidance prefers."""
+    r = json.load(open(ANALYSIS / "alignment.json"))
+    shift = np.array(r["shift_ms"])
+    fig, axes = figure(ncols=2, width=4.4, height=3.2)
+    for ax, key, title in ((axes[0], "nll_conditional", "Conditional model"),
+                           (axes[1], "nll_guided", f"Guided distribution, λ = {r['lam']:g}")):
+        nll = np.array(r[key])[:, 0]  # first codebook
+        ax.plot(shift, nll, marker="o", color=colour("static"))
+        best = int(nll.argmin())
+        label(ax, shift[best], nll[best], f"best: audio {shift[best]:+d} ms ahead", dx=0, dy=16, ha="center")
+        ax.axvline(0, color=CONTEXT, linewidth=1)
+        ax.set_xlabel("audio ahead of its melody (ms)")
+        ax.set_ylabel("NLL of real tokens (nats)")
+        ax.set_title(title)
+    fig.tight_layout()
+    save(fig, FIGURES / "alignment.png")
+
+
+def _families(ax, table, groups, x, y, names, legend=None, ring=None):
+    """One mark per rule, by kind; `names` gives direct labels, `legend` other legend texts, `ring` a run to circle."""
+    for kind, runs in groups.items():
+        shade, marker, text = FAMILY[kind]
         runs = [r for r in runs if r in table.index]
-        x, y = table.loc[runs, quality].to_numpy(), table.loc[runs, adherence].to_numpy()
-        ax.plot(x, y, marker=marker, color=colour(role), linestyle="-" if connect else "", label=text,
-                linewidth=1.5 if role in ("context",) else 2.0)
-    ax.set_xlabel("Fréchet audio distance to real music (lower = better)" if quality == "fad_vgg" else quality)
-    ax.set_ylabel({"adh_stem": "melody adherence, frame-exact", "adh_tol": "melody adherence, ±128 ms tolerance",
-                   "adh_f0_lag": "note accuracy after removing the time shift"}.get(adherence, adherence))
-    ax.set_title(title or "Melody adherence against audio quality")
-    if note:
-        for run, text in note.items():
-            if run in table.index:
-                label(ax, table.loc[run, quality], table.loc[run, adherence], text)
-    ax.legend(loc="best")
-    save(fig, FIGURES / f"{benchmark}_{name}.png")
+        if runs:
+            ax.plot(table.loc[runs, x], table.loc[runs, y], marker=marker, linestyle="", color=shade,
+                    label=(legend or {}).get(kind, text), markersize=9 if kind != "control" else 7, markeredgewidth=1.0)
+        for run in runs:
+            if run in names:
+                text, dx, dy = names[run]
+                label(ax, table.loc[run, x], table.loc[run, y], text, dx=dx, dy=dy)
+    if ring in table.index:
+        ax.plot([table.loc[ring, x]], [table.loc[ring, y]], marker="o", linestyle="", markersize=15, markerfacecolor="none",
+                markeredgecolor=INK, markeredgewidth=1.2, label="promotion hold with its defaults")
 
 
-FROZEN_SCALES = (1, 1.5, 2, 3, 6)  # the static grid of the full-scale run (docs/exploration/06_freeze.md)
-CLIPPED = ("clipped+zn/cfg_coef=3,clip=0.25", "clipped+zn/cfg_coef=3,clip=0", "clipped+zn/cfg_coef=6,clip=0")
-STATIC_DELAY = ("static+zn/cfg_coef=1.5,melody_delay=0.128", "static+zn/cfg_coef=3,melody_delay=0.128")
-CLIPPED_DELAY = ("clipped+zn/cfg_coef=3,clip=0.25,melody_delay=0.128", "clipped+zn/cfg_coef=3,clip=0,melody_delay=0.064")
-PROPOSAL = ("adaptive/lambda_max=3,tau=0.07_0.042_0.026_0.021", "adaptive+zn/lambda_max=3,tau=0.044_0.03_0.02_0.016")
-REVERSED = ("capped+zn/lambda_max=3,tau=0.1_0.062_0.036_0.027",)  # the proposal's rule with the direction reversed
+def _static(ax, table, x, y, every=True):
+    lam, xs, runs = static_curve(table, x)
+    ys = table.loc[runs, y].to_numpy()
+    ax.plot(xs, ys, marker="o", color=CONTEXT, linewidth=1.5, label="constant scale λ", zorder=1)
+    for scale, a, b in zip(lam, xs, ys):
+        if every or scale in (1, 3):
+            label(ax, a, b, f"λ = {scale:g}", dx=-6, dy=6, ha="right")
 
 
-def fig_frontier(benchmark, table, direction=True, combined=True):
-    """Adherence against FAD: the static curves and (a) the two evidence-driven scales per step, (b) clipping and
-    the delay on both adherence measures."""
-    present = lambda runs: [r for r in runs if r in table.index]
-    unguided = "static/cfg_coef=1" if "static/cfg_coef=1" in table.index else "static+zn/cfg_coef=1"
-    # lambda = 1 ignores the unconditional branch, so the unguided run starts the curve of either null
-    lam = lambda method: [unguided] + present([f"{method}/cfg_coef={v:g}" for v in FROZEN_SCALES[1:]])
-    xy = lambda runs, adherence="adh_stem": (table.loc[runs, "fad_vgg"].to_numpy(), table.loc[runs, adherence].to_numpy())
-    fad = "Fréchet audio distance to real music (lower = better)"
-
-    def name(run):
-        hp = dict(item.split("=") for item in run.split("/")[1].split(","))
-        return "λ = " + hp.get("cfg_coef", hp.get("lambda_max", "")) + (", clip " + hp["clip"] if "clip" in hp else "")
-
-    def annotate(ax, runs, adherence="adh_stem", **offset):
-        for run in present(runs):
-            label(ax, table.loc[run, "fad_vgg"], table.loc[run, adherence], name(run), **offset)
-
-    # (a) one statistic, two directions: the scale grows with the evidence (the proposal) or shrinks with it
-    if direction:
-        fig, ax = figure(width=6.0, height=4.4)
-        ax.plot(*xy(lam("static")), marker="o", color=CONTEXT, linewidth=1.5, label="static CFG as released")
-        ax.plot(*xy(lam("static+zn")), marker="s", color=colour("static_zn"), label="static CFG, zero null")
-        ax.plot(*xy(present(PROPOSAL)), marker="D", linestyle="", color=colour("proposed"),
-                label="scale grows with the evidence\n(the proposal), λ_max = 3")
-        ax.plot(*xy(present(REVERSED)), marker="D", linestyle="", color=colour("final"),
-                label="scale shrinks with the evidence\n(the rule reversed), λ_max = 3")
-        annotate(ax, [unguided, "static/cfg_coef=3", "static/cfg_coef=6", "static+zn/cfg_coef=3"])
-        ax.set_xlabel(fad)
-        ax.set_ylabel("melody adherence (stems)")
-        ax.set_title("The scale has to shrink, not grow, with the evidence")
-        ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0))
-        save(fig, FIGURES / f"{benchmark}_frontier_direction.png")
-
-    # (b) clipping the evidence and delaying the melody, on both adherence measures
-    if not combined:
-        return
-    fig, axes = figure(ncols=2, width=5.6, height=4.4)
-    panels = (("adh_stem", "Melody adherence (stems)"), ("adh_mix", "Chroma similarity (full mix)"))
-    for ax, (adherence, title) in zip(axes, panels):
-        ax.plot(*xy(lam("static"), adherence), marker="o", color=CONTEXT, linewidth=1.5, label="static CFG as released")
-        ax.plot(*xy(lam("static+zn"), adherence), marker="s", color=colour("static_zn"), label="static CFG, zero null")
-        ax.plot(*xy(present(STATIC_DELAY), adherence), marker="^", markersize=10, linestyle="", color=colour("static_zn"),
-                label="static CFG, zero null + melody delay")
-        ax.plot(*xy(present(CLIPPED), adherence), marker="s", linestyle="", color=colour("final"),
-                label="clipped CFG, zero null")
-        ax.plot(*xy(present(CLIPPED_DELAY), adherence), marker="^", markersize=10, linestyle="", color=colour("final"),
-                label="clipped CFG, zero null + melody delay")
-        annotate(ax, ["static/cfg_coef=3", "static+zn/cfg_coef=3"], adherence)
-        if adherence == "adh_stem":
-            annotate(ax, [unguided], adherence)
-            annotate(ax, CLIPPED, adherence, dx=-8, dy=-4, ha="right")  # left of the marks, clear of the static curves
-        else:  # here the static curves leave the unguided point upwards, and the clipped marks nearly coincide
-            annotate(ax, [unguided], adherence, dx=0, dy=-15, ha="center")
-        annotate(ax, CLIPPED_DELAY, adherence, dx=-8, dy=-4, ha="right")
-        annotate(ax, STATIC_DELAY, adherence, dx=8, dy=-4)
-        left, right = ax.get_xlim()
-        ax.set_xlim(left - 0.3 * (right - left), right)  # room for the labels left of the clipped marks
-        ax.set_xlabel(fad)
+def fig_local_map(benchmark="pop909_explore"):
+    """Every local rule in the plane of the two adherence readings, and what it keeps of the note accuracy."""
+    table = load_table(benchmark)
+    fig, axes = figure(ncols=2, width=5.4, height=4.4)
+    panels = (("adh_stem_c", "melody adherence, offset removed", "Time alignment against adherence up to a shift"),
+              ("adh_f0_lag", "note accuracy", "Time alignment against note accuracy"))
+    for ax, (y, ylabel, title) in zip(axes, panels):
+        _static(ax, table, "adh_stem", y)
+        _families(ax, table, DEVELOPMENT, "adh_stem", y, NAMES_DEVELOPMENT)
+        ax.set_xlabel("melody adherence, frame-exact")
+        ax.set_ylabel(ylabel)
         ax.set_title(title)
     handles, names = axes[0].get_legend_handles_labels()
-    fig.legend(handles, names, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.12))
+    fig.legend(handles, names, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.1))
     fig.tight_layout()
-    save(fig, FIGURES / f"{benchmark}_frontier_final.png")
+    save(fig, FIGURES / "local_scale_map.png")
 
 
-def fig_timing_fixed(benchmark, runs):
-    """Note-change timing of the fixes against static guidance. `runs`: list of (legend label, colour role, run)."""
-    fig, ax = figure(width=6.6, height=4.0)
-    for text, role, run in runs:
-        path = ANALYSIS / ("timing_" + f"{benchmark}_{run}_seed0".replace("/", "_").replace("=", "") + ".json")
-        if path.exists():
-            r = json.load(open(path))
-            ax.plot(r["ms"], r["new"], marker="", color=colour(role), label=text)
-    ax.axvline(0, color=AXIS, linewidth=1)
-    label(ax, 0, 0.03, "target note change", dx=6, dy=0)
-    ax.set_xlabel("time relative to the change in the target melody (ms)")
-    ax.set_ylabel("share of frames already on the new note")
-    ax.set_title("Clipped guidance removes most of the early shift")
-    ax.set_xlim(-400, 400)
-    ax.set_ylim(0, 1)
-    ax.legend(loc="upper left")
-    save(fig, FIGURES / f"{benchmark}_timing_fixed.png")
+def fig_held_out(benchmarks=(("pop909_final", "POP909, 859 melodies"), ("sdd_final", "real audio, 656 melodies"))):
+    """Held-out check: the two readings of adherence against each other, and each against the Fréchet audio
+    distance, for the constant scales and the rules taken to the held-out sets."""
+    fig, grid = figure(ncols=3, nrows=len(benchmarks), width=4.5, height=3.9)
+    panels = (("adh_stem", "adh_stem_c", "melody adherence, frame-exact", "melody adherence, offset removed"),
+              ("fad_vgg", "adh_stem", "Fréchet audio distance (lower = better)", "melody adherence, frame-exact"),
+              ("fad_vgg", "adh_stem_c", "Fréchet audio distance (lower = better)", "melody adherence, offset removed"))
+    for axes, (benchmark, title) in zip(grid, benchmarks):
+        table = load_table(benchmark)
+        for ax, (x, y, xlabel, ylabel) in zip(axes, panels):
+            _static(ax, table, x, y)
+            _families(ax, table, HELD_OUT, x, y, {}, LEGEND_HELD_OUT, ring=HOLD)
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(ylabel)
+        axes[0].set_title(title)
+    handles, names = grid[0][0].get_legend_handles_labels()
+    fig.legend(handles, names, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.11))
+    fig.tight_layout()
+    save(fig, FIGURES / "held_out.png")
 
 
 def main():
-    benchmark = sys.argv[1] if len(sys.argv) > 1 else "pop909_explore"
-    table = load_table(benchmark)
-    notes = benchmark.startswith("pop909")  # the timing figures need the note-level ground truth of the MIDI melodies
-    test_set = benchmark.endswith("_final")  # Fréchet distances of the 50 development clips are too noisy for (b)
-    fig_frontier(benchmark, table, direction=notes, combined=test_set)
-    if not notes:
-        return
-    fig_static_sweep(benchmark, table)
-    if (ANALYSIS / f"timing_{benchmark}_static_cfg_coef1_seed0.json").exists():
-        fig_anticipation(benchmark)
-    fig_timing_fixed(benchmark, [("no guidance (λ = 1)", "context", "static/cfg_coef=1"),
-                                 ("static CFG, λ = 3", "static_zn", "static+zn/cfg_coef=3"),
-                                 ("clipped CFG, λ = 3, clip 0", "final", "clipped+zn/cfg_coef=3,clip=0")])
-    if (ANALYSIS / f"onsets_{benchmark}_static_cfg_coef1_seed0.json").exists():
-        fig_evidence(benchmark)
+    fig_static_tradeoff()
+    fig_separate_scales()
+    if (ANALYSIS / "alignment.json").exists():
+        fig_alignment()
+    fig_local_map()
+    fig_held_out()
 
 
 if __name__ == "__main__":

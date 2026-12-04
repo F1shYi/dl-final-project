@@ -32,7 +32,22 @@ if [ ! -d "$PROJECT_ROOT/src/musicgen/.git" ]; then
 fi
 git -C "$PROJECT_ROOT/src/musicgen" checkout --quiet "$AUDIOCRAFT_SHA"
 
-# 5. make `src/` and `src/musicgen/` importable from the env (ours first), independent of cwd / PYTHONPATH
+# 5. SongEval, the per-clip aesthetics scorer (eval/features.py): its toolkit at a pinned commit and the source
+#    of its MuQ backbone, each in its own directory under $ACFG_HOME/third_party; nothing is pip-installed from them
+THIRD_PARTY="$ACFG_HOME/third_party"
+SONGEVAL_SHA=848fb2ff3a2a9d64dcb20d46f07238c28abd7add
+mkdir -p "$THIRD_PARTY/muq_src"
+if [ ! -d "$THIRD_PARTY/SongEval/.git" ]; then
+    git clone https://github.com/ASLP-lab/SongEval "$THIRD_PARTY/SongEval"
+fi
+git -C "$THIRD_PARTY/SongEval" checkout --quiet "$SONGEVAL_SHA"
+if [ ! -d "$THIRD_PARTY/muq_src/muq-0.1.0" ]; then
+    curl -fL --retry 3 -o "$THIRD_PARTY/muq_src/muq-0.1.0.tar.gz" \
+        https://files.pythonhosted.org/packages/09/3b/b503410bd4eb81e18dd5f39e2a89b5e9edaa85c53c3448c7111c2a656438/muq-0.1.0.tar.gz
+    tar -xzf "$THIRD_PARTY/muq_src/muq-0.1.0.tar.gz" -C "$THIRD_PARTY/muq_src"
+fi
+
+# 6. make `src/` and `src/musicgen/` importable from the env (ours first), independent of cwd / PYTHONPATH
 site="$(python -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 echo "import sys; sys.path[:0] = ['$PROJECT_ROOT/src', '$PROJECT_ROOT/src/musicgen']" > "$site/acfg_project.pth"
 
